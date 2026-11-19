@@ -33,6 +33,14 @@
             },
             "keywords": ["apple", "media box", "set-top box", "appletv"]
         },
+        "homeview": {
+            "name": "HomeView",
+            "category": "device",
+            "source": {
+                "set": "custom"
+            },
+            "keywords": ["apple", "home hub", "smart display", "homeview"]
+        },
         "google-nest": {
             "name": "Google Nest",
             "category": "device",

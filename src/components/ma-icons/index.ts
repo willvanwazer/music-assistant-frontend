@@ -10,6 +10,7 @@ import { HomepodMini } from "./homepod-mini";
 import { Sonos } from "./sonos";
 import { Mac } from "./mac";
 import { AppleTv } from "./apple-tv";
+import { HomeView } from "./homeview";
 import { GoogleNest } from "./google-nest";
 import { VoicePe } from "./voice-pe";
 import { Wiim } from "./wiim";
@@ -24,6 +25,7 @@ export const registry: Record<string, Component> = {
   sonos: Sonos,
   mac: Mac,
   "apple-tv": AppleTv,
+  homeview: HomeView,
   "google-nest": GoogleNest,
   "voice-pe": VoicePe,
   wiim: Wiim,

@@ -29,6 +29,7 @@ describe("icon helpers", () => {
 
     it("resolves custom MA icons", () => {
       expect(getLucideIcon("homepod-mini")).toBeDefined();
+      expect(getLucideIcon("homeview")).toBeDefined();
       expect(getLucideIcon("sonos")).toBeDefined();
       expect(getLucideIcon("wiim")).toBeDefined();
       expect(getLucideIcon("speakers")).toBeDefined();
