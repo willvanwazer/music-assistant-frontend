@@ -21,6 +21,10 @@ interface MockPlayer {
   playback_state?: PlaybackState;
   elapsed_time?: number;
   elapsed_time_last_updated?: number;
+  current_media?: {
+    elapsed_time?: number;
+    elapsed_time_last_updated?: number;
+  };
 }
 
 const { apiMock, serverNowMock } = vi.hoisted(() => ({
@@ -113,6 +117,23 @@ function seedPlayer(player: Omit<MockPlayer, "player_id">): void {
     player_id: PLAYER_ID,
     ...player,
   };
+}
+
+/**
+ * Seed the active player as taken over by an external source: it has no queue,
+ * and reports the position of what it plays itself.
+ */
+function seedExternalSource(
+  playback_state: PlaybackState,
+  elapsed_time: number,
+): void {
+  storeMock.activePlayerQueue = undefined;
+  apiMock.queues = {};
+  seedPlayer({
+    active_source: "spotify_connect--abc://audio_source/main",
+    playback_state,
+    current_media: { elapsed_time, elapsed_time_last_updated: NOW },
+  });
 }
 
 // Stands in for the `enabled` ref and counts how often the gate re-runs: the
@@ -319,6 +340,71 @@ describe("useLyricsElapsedTime", () => {
     flushFrame();
 
     expect(elapsedTime.value).toBe(10);
+  });
+
+  it("follows the player's own position when it plays without a queue", async () => {
+    seedExternalSource(PlaybackState.PLAYING, 30);
+
+    const { elapsedTime } = await runComposable();
+    await nextTick();
+    expect(pendingFrames.size).toBe(1);
+    flushFrame();
+    expect(elapsedTime.value).toBe(30);
+
+    serverNowMock.mockReturnValue(NOW + 5);
+    flushFrame();
+    expect(elapsedTime.value).toBe(35);
+  });
+
+  it("stops the loop when a player without a queue pauses", async () => {
+    seedExternalSource(PlaybackState.PLAYING, 30);
+
+    const { elapsedTime } = await runComposable();
+    await nextTick();
+    const tick = manualFrameDriver();
+
+    seedExternalSource(PlaybackState.PAUSED, 42);
+    await nextTick();
+    expect(pendingFrames.size).toBe(0);
+
+    // and the position it reports is frozen, not merely unpolled
+    serverNowMock.mockReturnValue(NOW + 50);
+    tick();
+    expect(elapsedTime.value).toBe(42);
+  });
+
+  it("resolves the position of a paused player without a queue when enabled", async () => {
+    seedExternalSource(PlaybackState.PAUSED, 42);
+    const enabled = ref(false);
+
+    const { elapsedTime } = await runComposable(enabled);
+    await nextTick();
+    expect(elapsedTime.value).toBe(0);
+
+    enabled.value = true;
+    await nextTick();
+
+    expect(pendingFrames.size).toBe(0);
+    expect(elapsedTime.value).toBe(42);
+  });
+
+  it("moves to the player's position when a source takes over from the queue", async () => {
+    seedQueue();
+    apiMock.queueElapsedTime["q1"] = {
+      elapsed_time: 100,
+      elapsed_time_last_updated: NOW,
+    };
+
+    const { elapsedTime } = await runComposable();
+    await nextTick();
+    flushFrame();
+    expect(elapsedTime.value).toBe(100);
+
+    seedExternalSource(PlaybackState.PLAYING, 3);
+    await nextTick();
+    flushFrame();
+
+    expect(elapsedTime.value).toBe(3);
   });
 
   it("does not re-run the gate when the queue timing updates", async () => {

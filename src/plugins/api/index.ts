@@ -1410,6 +1410,20 @@ export class MusicAssistantApi {
     });
   }
 
+  public getPlayerLyrics(
+    player_id: string,
+  ): Promise<[string | null, string | null]> {
+    // Get lyrics for the track a player is playing, whatever it plays it from:
+    // also a source outside Music Assistant, which has no queue item to ask for.
+    // Returns a tuple of (lyrics, lrc_lyrics) - plain text and synced lyrics.
+    // A server from before this command rejects it, so that is left to the caller.
+    return this.sendCommand(
+      "metadata/get_player_lyrics",
+      { player_id },
+      { suppressGlobalError: true },
+    );
+  }
+
   public getWaveForm(
     item_id: string,
     provider_instance_id_or_domain: string,

@@ -228,6 +228,7 @@ import {
   fullscreenPlayerSelectAnchor,
   playerBarEndAnchor,
 } from "@/helpers/player_bar";
+import { selectPlayingPlayerAtLaunch } from "@/helpers/launch_player";
 import {
   isBuiltinPlayer,
   isPlayerActive,
@@ -289,6 +290,11 @@ let menuTrigger: HTMLElement | null = null;
 let lastInteractionWasKeyboard = false;
 let restoreFocusOnClose = false;
 let autoSelectedPlayerId: string | undefined;
+// Opening on the player that is playing is decided once, when the app opens;
+// after that the selection is the user's and a player starting up leaves it be.
+let launchSelectionPending = true;
+// The automatic pick made because it was playing when the app opened.
+let playingPlayerAtLaunchId: string | undefined;
 
 // PlayerSelect is the only surface that lists needs_setup players (a click here
 // launches the setup flow, see selectPlayer) and capture-only audio inputs
@@ -511,8 +517,13 @@ function resetPanelState() {
 }
 
 function checkDefaultPlayer() {
-  if (store.activePlayer) return;
-  const defaultPlayerId = selectDefaultPlayer();
+  if (store.activePlayer) {
+    // a player selected by anything else (the url, the user) settles it
+    launchSelectionPending = false;
+    return;
+  }
+  playingPlayerAtLaunchId = selectPlayingPlayerOnce();
+  const defaultPlayerId = playingPlayerAtLaunchId ?? selectDefaultPlayer();
   if (!defaultPlayerId) return;
   autoSelectedPlayerId = defaultPlayerId;
   store.activePlayerId = defaultPlayerId;
@@ -530,6 +541,8 @@ function checkDefaultPlayer() {
 function preferBuiltinPlayer() {
   if (store.activePlayerId !== autoSelectedPlayerId) return;
   if (getPreference<string>("activePlayerId").value) return;
+  // the app opened on this player for what it plays, not for want of a better one
+  if (store.activePlayerId === playingPlayerAtLaunchId) return;
   const builtinPlayerId = selectBuiltinPlayer();
   if (!builtinPlayerId) return;
   autoSelectedPlayerId = builtinPlayerId;
@@ -545,6 +558,29 @@ function rememberPlayer(playerId: string) {
   if (getPreference<string>("activePlayerId").value === rememberedPlayer)
     return;
   void setPreference("activePlayerId", rememberedPlayer);
+}
+
+/**
+ * The player to open the app on because it is playing while the remembered one
+ * is not. Answers once, the first time the player list is known: the players
+ * are loaded as a whole before this component mounts, so later calls (a player
+ * update, a late built-in player) never move the selection to a playing player.
+ */
+function selectPlayingPlayerOnce() {
+  if (!launchSelectionPending) return;
+  if (!Object.keys(api.players).length) return;
+  launchSelectionPending = false;
+  const lastPlayerId = getPreference<string>("activePlayerId").value;
+  const rememberedPlayerId =
+    lastPlayerId === BUILTIN_PLAYER_PREFERENCE
+      ? selectBuiltinPlayer()
+      : lastPlayerId;
+  return selectPlayingPlayerAtLaunch(
+    rememberedPlayerId ? api.players[rememberedPlayerId] : undefined,
+    orderedPlayers.value.filter((player) =>
+      isSelectablePlayerId(player.player_id),
+    ),
+  );
 }
 
 function selectDefaultPlayer() {

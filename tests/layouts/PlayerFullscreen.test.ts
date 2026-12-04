@@ -2,7 +2,7 @@ import { EMPTY_COLOR_PALETTE } from "@/helpers/utils";
 import PlayerFullscreen from "@/layouts/default/PlayerOSD/PlayerFullscreen.vue";
 import type { MusicAssistantApi } from "@/plugins/api";
 import { MediaType, PlaybackState } from "@/plugins/api/interfaces";
-import { shallowMount, type VueWrapper } from "@vue/test-utils";
+import { flushPromises, shallowMount, type VueWrapper } from "@vue/test-utils";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { nextTick } from "vue";
 
@@ -18,6 +18,7 @@ vi.mock("@/plugins/api", async () => {
     providers: {},
     subscribe: vi.fn(() => vi.fn()),
     getTrackLyrics: vi.fn<MusicAssistantApi["getTrackLyrics"]>(),
+    getPlayerLyrics: vi.fn<MusicAssistantApi["getPlayerLyrics"]>(),
     playerCommandSeek: vi.fn<MusicAssistantApi["playerCommandSeek"]>(),
     playMedia: vi.fn<MusicAssistantApi["playMedia"]>(),
   });
@@ -156,6 +157,7 @@ interface TestStore {
       elapsed_time?: number | null;
       elapsed_time_last_updated?: number | null;
       queue_item_id?: string | null;
+      custom_data?: Record<string, unknown> | null;
     };
   };
   activePlayerQueue?: {
@@ -370,6 +372,198 @@ describe("PlayerFullscreen lyrics clock", () => {
     testStore.showFullscreenPlayer = false;
     await nextTick();
     expect(pendingFrames.size).toBe(0);
+  });
+});
+
+describe("PlayerFullscreen external source lyrics", () => {
+  const SOURCE_ID = "spotify_connect--abc://audio_source/main";
+  type Lyrics = [string | null, string | null];
+
+  beforeEach(async () => {
+    const api = (await import("@/plugins/api")).default;
+    vi.mocked(api.getPlayerLyrics).mockReset();
+    vi.mocked(api.getTrackLyrics).mockReset();
+  });
+
+  /** Put Spotify Connect on the active player, playing the given track. */
+  async function seedExternalTrack(trackUri: string): Promise<void> {
+    const { store } = await import("@/plugins/store");
+    (store as unknown as TestStore).activePlayer = {
+      player_id: "p1",
+      name: "Kitchen",
+      group_members: [],
+      active_source: SOURCE_ID,
+      source_list: [{ id: SOURCE_ID, name: "Spotify Connect" }],
+      playback_state: PlaybackState.PLAYING,
+      current_media: {
+        media_type: MediaType.AUDIO_SOURCE,
+        title: "Song",
+        artist: "Artist",
+        elapsed_time: 10,
+        elapsed_time_last_updated: NOW,
+        custom_data: { track_uri: trackUri },
+      },
+    };
+  }
+
+  async function mountOpenPlayer(): Promise<VueWrapper> {
+    const { store } = await import("@/plugins/store");
+    (store as unknown as TestStore).showFullscreenPlayer = true;
+    wrapper = shallowMount(PlayerFullscreen, {
+      props: { colorPalette: EMPTY_COLOR_PALETTE },
+      global: {
+        mocks: { $vuetify: { display: { height: 900, mdAndUp: true } } },
+        stubs: {
+          "v-dialog": { template: "<div><slot /></div>" },
+          "v-card": { template: "<div><slot /></div>" },
+          // the lyrics button rides in the toolbar's append slot
+          "v-toolbar": { template: "<div><slot name='append' /></div>" },
+        },
+      },
+    });
+    await flushPromises();
+    return wrapper;
+  }
+
+  /** What the header's lyrics button is told to show. */
+  function lyricsState(fullscreen: VueWrapper): string {
+    return fullscreen
+      .getComponent({ name: "PlayerFullscreenHeaderControls" })
+      .props("lyricsState");
+  }
+
+  /** A lookup that answers when the test says so. */
+  function deferredLyrics() {
+    let resolve!: (lyrics: Lyrics) => void;
+    const promise = new Promise<Lyrics>((done) => {
+      resolve = done;
+    });
+    return { promise, resolve };
+  }
+
+  it("asks the player for the lyrics of the track its source plays", async () => {
+    const api = (await import("@/plugins/api")).default;
+    vi.mocked(api.getPlayerLyrics).mockResolvedValue([null, "[00:10.00]Line"]);
+    await seedExternalTrack("spotify:track:1");
+
+    const fullscreen = await mountOpenPlayer();
+
+    expect(api.getPlayerLyrics).toHaveBeenCalledExactlyOnceWith("p1");
+    expect(api.getTrackLyrics).not.toHaveBeenCalled();
+    expect(lyricsState(fullscreen)).toBe("available");
+  });
+
+  it("shows the lyrics panel without a queue to sit next to", async () => {
+    const api = (await import("@/plugins/api")).default;
+    vi.mocked(api.getPlayerLyrics).mockResolvedValue([null, "[00:10.00]Line"]);
+    await seedExternalTrack("spotify:track:1");
+    const fullscreen = await mountOpenPlayer();
+
+    (fullscreen.vm as unknown as { showLyrics: boolean }).showLyrics = true;
+    await nextTick();
+
+    const viewer = fullscreen.getComponent({ name: "LyricsViewer" });
+    expect(viewer.props("lrcLyrics")).toBe("[00:10.00]Line");
+    // there is no media item to name the song by
+    expect(viewer.props("title")).toBe("Song");
+    expect(viewer.props("artist")).toBe("Artist");
+    // and the clock runs off the player, there being no queue
+    expect(pendingFrames.size).toBe(1);
+  });
+
+  it("marks a track nothing was found for as having no lyrics", async () => {
+    const api = (await import("@/plugins/api")).default;
+    vi.mocked(api.getPlayerLyrics).mockResolvedValue([null, null]);
+    await seedExternalTrack("spotify:track:1");
+
+    const fullscreen = await mountOpenPlayer();
+
+    expect(lyricsState(fullscreen)).toBe("unavailable-song");
+  });
+
+  it("offers no lyrics for a source that names no track", async () => {
+    const api = (await import("@/plugins/api")).default;
+    const { store } = await import("@/plugins/store");
+    await seedExternalTrack("spotify:track:1");
+    // a source that reports nothing shows under its own name
+    (store as unknown as TestStore).activePlayer!.current_media = {
+      media_type: MediaType.AUDIO_SOURCE,
+      title: "Spotify Connect",
+      artist: null,
+    };
+
+    const fullscreen = await mountOpenPlayer();
+
+    expect(api.getPlayerLyrics).not.toHaveBeenCalled();
+    expect(lyricsState(fullscreen)).toBe("none");
+  });
+
+  // an older server rejects the command it does not know
+  it("drops the lyrics button when the lookup fails", async () => {
+    const api = (await import("@/plugins/api")).default;
+    vi.mocked(api.getPlayerLyrics).mockRejectedValue(new Error("unknown"));
+    await seedExternalTrack("spotify:track:1");
+
+    const fullscreen = await mountOpenPlayer();
+
+    expect(lyricsState(fullscreen)).toBe("none");
+  });
+
+  it("looks the next track up and ignores a late answer for the previous one", async () => {
+    const api = (await import("@/plugins/api")).default;
+    const first = deferredLyrics();
+    const second = deferredLyrics();
+    vi.mocked(api.getPlayerLyrics)
+      .mockReturnValueOnce(first.promise)
+      .mockReturnValueOnce(second.promise);
+    await seedExternalTrack("spotify:track:1");
+    const fullscreen = await mountOpenPlayer();
+    expect(lyricsState(fullscreen)).toBe("loading");
+
+    await seedExternalTrack("spotify:track:2");
+    await flushPromises();
+    expect(api.getPlayerLyrics).toHaveBeenCalledTimes(2);
+
+    second.resolve(["Lyrics of the second track", null]);
+    await flushPromises();
+    expect(lyricsState(fullscreen)).toBe("available");
+
+    // the first track had none, which must not wipe those of the second
+    first.resolve([null, null]);
+    await flushPromises();
+    expect(lyricsState(fullscreen)).toBe("available");
+  });
+
+  it("does not look the same track up again as it plays on", async () => {
+    const api = (await import("@/plugins/api")).default;
+    const { store } = await import("@/plugins/store");
+    vi.mocked(api.getPlayerLyrics).mockResolvedValue(["Lyrics", null]);
+    await seedExternalTrack("spotify:track:1");
+    await mountOpenPlayer();
+
+    // a position update replaces the media the player reports
+    await seedExternalTrack("spotify:track:1");
+    (store as unknown as TestStore).activePlayer!.current_media!.elapsed_time =
+      20;
+    await flushPromises();
+
+    expect(api.getPlayerLyrics).toHaveBeenCalledTimes(1);
+  });
+
+  it("leaves a queue's track to its queue item", async () => {
+    const api = (await import("@/plugins/api")).default;
+    const { store } = await import("@/plugins/store");
+    vi.mocked(api.getTrackLyrics).mockResolvedValue(["Lyrics", null]);
+    await seedExternalTrack("spotify:track:1");
+    (store as unknown as TestStore).curQueueItem = {
+      media_item: { media_type: MediaType.TRACK, metadata: {} },
+    };
+
+    const fullscreen = await mountOpenPlayer();
+
+    expect(api.getTrackLyrics).toHaveBeenCalledTimes(1);
+    expect(api.getPlayerLyrics).not.toHaveBeenCalled();
+    expect(lyricsState(fullscreen)).toBe("available");
   });
 });
 

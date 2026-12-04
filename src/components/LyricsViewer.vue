@@ -16,7 +16,7 @@
       <Transition name="intro-fade">
         <div v-if="beforeFirstLyric" class="lyrics-intro">
           <div class="song-title" :style="{ color: textColor }">
-            {{ props.mediaItem?.name }}
+            {{ props.mediaItem?.name ?? props.title }}
           </div>
           <div class="artist-name">{{ artistName }}</div>
           <div class="lyrics-coming-soon">
@@ -124,6 +124,10 @@ interface DisplayLine {
 
 interface Props {
   mediaItem?: PlayableMediaItemType | null;
+  // What the intro names the song by when there is no media item to read it
+  // from: a source playing outside a queue only reports these as text.
+  title?: string | null;
+  artist?: string | null;
   position?: number;
   streamDetails?: StreamDetails | null;
   textColor?: string;
@@ -137,6 +141,8 @@ interface Props {
 
 const props = withDefaults(defineProps<Props>(), {
   mediaItem: undefined,
+  title: undefined,
+  artist: undefined,
   position: undefined,
   streamDetails: undefined,
   textColor: "#FFFFFF",
@@ -194,7 +200,7 @@ const beforeFirstLyric = computed(() => {
 });
 
 const artistName = computed(() => {
-  if (!props.mediaItem) return "";
+  if (!props.mediaItem) return props.artist ?? "";
   if (
     "media_type" in props.mediaItem &&
     props.mediaItem.media_type === "track"

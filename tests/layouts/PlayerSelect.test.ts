@@ -457,7 +457,8 @@ describe("PlayerSelect", () => {
 
   it("waits for the built-in player when it is the remembered one", async () => {
     const builtin = createPlayer("builtin", "This device");
-    const kitchen = createPlayer("kitchen", "Kitchen", PlaybackState.PLAYING);
+    // paused, as a playing player is what the app opens on instead
+    const kitchen = createPlayer("kitchen", "Kitchen", PlaybackState.PAUSED);
     setActivePlayerPreference("<builtinplayer>");
     api.players = { [kitchen.player_id]: kitchen };
 
@@ -600,6 +601,211 @@ describe("PlayerSelect", () => {
     const kitchen = createPlayer("kitchen", "Kitchen");
     const builtin = createPlayer("builtin", "This device");
     setActivePlayerPreference(kitchen.player_id);
+    api.players = { [kitchen.player_id]: kitchen };
+
+    mountPlayerSelect();
+    expect(store.activePlayerId).toBe(kitchen.player_id);
+
+    api.players[builtin.player_id] = builtin;
+    webPlayer.player_id = builtin.player_id;
+    await nextTick();
+
+    expect(store.activePlayerId).toBe(kitchen.player_id);
+    expect(setPreference).not.toHaveBeenCalled();
+  });
+
+  it("opens on the playing player instead of a silent remembered one", async () => {
+    const office = createPlayer("office", "Office");
+    const kitchen = createPlayer("kitchen", "Kitchen", PlaybackState.PLAYING);
+    setActivePlayerPreference(office.player_id);
+    api.players = {
+      [office.player_id]: office,
+      [kitchen.player_id]: kitchen,
+    };
+
+    mountPlayerSelect();
+    await nextTick();
+
+    expect(store.activePlayerId).toBe(kitchen.player_id);
+    // the user never chose it, so the office stays the remembered player
+    expect(setPreference).not.toHaveBeenCalled();
+  });
+
+  it("opens on the remembered player when that is playing too", () => {
+    const office = createPlayer("office", "Office", PlaybackState.PLAYING);
+    const kitchen = createPlayer("kitchen", "Kitchen", PlaybackState.PLAYING);
+    setActivePlayerPreference(office.player_id);
+    api.players = {
+      [kitchen.player_id]: kitchen,
+      [office.player_id]: office,
+    };
+
+    mountPlayerSelect();
+
+    expect(store.activePlayerId).toBe(office.player_id);
+  });
+
+  it("opens on the remembered player when the others are only paused", () => {
+    const office = createPlayer("office", "Office");
+    const kitchen = createPlayer("kitchen", "Kitchen", PlaybackState.PAUSED);
+    setActivePlayerPreference(office.player_id);
+    api.players = {
+      [office.player_id]: office,
+      [kitchen.player_id]: kitchen,
+    };
+
+    mountPlayerSelect();
+
+    expect(store.activePlayerId).toBe(office.player_id);
+  });
+
+  it("opens on the first playing player in the listed order", () => {
+    const office = createPlayer("office", "Office");
+    const kitchen = createPlayer("kitchen", "Kitchen", PlaybackState.PLAYING);
+    const attic = createPlayer("attic", "Attic", PlaybackState.PLAYING);
+    setActivePlayerPreference(office.player_id);
+    api.players = {
+      [office.player_id]: office,
+      [kitchen.player_id]: kitchen,
+      [attic.player_id]: attic,
+    };
+
+    mountPlayerSelect();
+
+    expect(store.activePlayerId).toBe(attic.player_id);
+  });
+
+  it("opens on a playing player rather than wait for the remembered one", async () => {
+    const office = createPlayer("office", "Office");
+    const kitchen = createPlayer("kitchen", "Kitchen", PlaybackState.PLAYING);
+    setActivePlayerPreference(office.player_id);
+    api.players = { [kitchen.player_id]: kitchen };
+
+    mountPlayerSelect();
+    expect(store.activePlayerId).toBe(kitchen.player_id);
+
+    // and the remembered player showing up late does not take it back
+    api.players[office.player_id] = office;
+    await nextTick();
+
+    expect(store.activePlayerId).toBe(kitchen.player_id);
+    expect(setPreference).not.toHaveBeenCalled();
+  });
+
+  it("never opens on a playing player that cannot be selected", () => {
+    const office = createPlayer("office", "Office");
+    const input = createPlayer("input", "Turntable", PlaybackState.PLAYING);
+    input.type = PlayerType.SOURCE;
+    setActivePlayerPreference(office.player_id);
+    api.players = {
+      [office.player_id]: office,
+      [input.player_id]: input,
+    };
+
+    mountPlayerSelect();
+
+    expect(store.activePlayerId).toBe(office.player_id);
+  });
+
+  it("leaves the selection alone when a player starts playing later", async () => {
+    const office = createPlayer("office", "Office");
+    const kitchen = createPlayer("kitchen", "Kitchen");
+    setActivePlayerPreference(office.player_id);
+    api.players = {
+      [office.player_id]: office,
+      [kitchen.player_id]: kitchen,
+    };
+
+    mountPlayerSelect();
+    expect(store.activePlayerId).toBe(office.player_id);
+
+    api.players[kitchen.player_id].playback_state = PlaybackState.PLAYING;
+    await nextTick();
+
+    expect(store.activePlayerId).toBe(office.player_id);
+  });
+
+  // the players are known from the start, so that is when it is decided: a
+  // player starting up while the remembered one is still awaited changes nothing
+  it("decides once and keeps waiting for the remembered player after that", async () => {
+    const office = createPlayer("office", "Office");
+    const kitchen = createPlayer("kitchen", "Kitchen");
+    setActivePlayerPreference(office.player_id);
+    api.players = { [kitchen.player_id]: kitchen };
+
+    mountPlayerSelect();
+    expect(store.activePlayerId).toBeUndefined();
+
+    api.players[kitchen.player_id].playback_state = PlaybackState.PLAYING;
+    await nextTick();
+    expect(store.activePlayerId).toBeUndefined();
+
+    api.players[office.player_id] = office;
+    await nextTick();
+    expect(store.activePlayerId).toBe(office.player_id);
+  });
+
+  it("decides when the players arrive if there were none yet", async () => {
+    const office = createPlayer("office", "Office");
+    const kitchen = createPlayer("kitchen", "Kitchen", PlaybackState.PLAYING);
+    setActivePlayerPreference(office.player_id);
+
+    mountPlayerSelect();
+    expect(store.activePlayerId).toBeUndefined();
+
+    api.players = {
+      [office.player_id]: office,
+      [kitchen.player_id]: kitchen,
+    };
+    await nextTick();
+
+    expect(store.activePlayerId).toBe(kitchen.player_id);
+  });
+
+  it("leaves a player that was selected before it mounted alone", async () => {
+    const office = createPlayer("office", "Office");
+    const kitchen = createPlayer("kitchen", "Kitchen", PlaybackState.PLAYING);
+    api.players = {
+      [office.player_id]: office,
+      [kitchen.player_id]: kitchen,
+    };
+    // e.g. the ?player= url query, which the layout applies first
+    store.activePlayerId = office.player_id;
+
+    mountPlayerSelect();
+    expect(store.activePlayerId).toBe(office.player_id);
+
+    // losing that player later is no second app launch: the regular default
+    // (this device first) applies, not the playing player
+    const builtin = createPlayer("builtin", "This device");
+    api.players[builtin.player_id] = builtin;
+    webPlayer.player_id = builtin.player_id;
+    delete api.players[office.player_id];
+    await nextTick();
+
+    expect(store.activePlayerId).toBe(builtin.player_id);
+  });
+
+  it("keeps the playing player when the built-in one registers late", async () => {
+    const kitchen = createPlayer("kitchen", "Kitchen", PlaybackState.PLAYING);
+    const builtin = createPlayer("builtin", "This device");
+    api.players = { [kitchen.player_id]: kitchen };
+
+    mountPlayerSelect();
+    expect(store.activePlayerId).toBe(kitchen.player_id);
+
+    api.players[builtin.player_id] = builtin;
+    webPlayer.player_id = builtin.player_id;
+    await nextTick();
+
+    expect(store.activePlayerId).toBe(kitchen.player_id);
+    expect(setPreference).not.toHaveBeenCalled();
+  });
+
+  it("opens on a playing player rather than wait for the remembered built-in one", async () => {
+    const builtin = createPlayer("builtin", "This device");
+    const kitchen = createPlayer("kitchen", "Kitchen", PlaybackState.PLAYING);
+    setActivePlayerPreference("<builtinplayer>");
     api.players = { [kitchen.player_id]: kitchen };
 
     mountPlayerSelect();

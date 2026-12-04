@@ -234,9 +234,10 @@
           </div>
         </div>
 
-        <!-- right column: queue items or lyrics, on a frosted glass panel -->
+        <!-- right column: queue items or lyrics, on a frosted glass panel;
+             the lyrics of an external source come without a queue -->
         <div
-          v-if="showRightColumn && store.activePlayerQueue"
+          v-if="showRightColumn && (store.activePlayerQueue || showLyrics)"
           class="main-queue-items main-queue-items--panel"
         >
           <div class="np-panel">
@@ -244,6 +245,8 @@
             <div v-if="showLyrics" class="lyrics-wrapper">
               <LyricsViewer
                 :media-item="store.curQueueItem?.media_item"
+                :title="externalLyricsTrack?.title"
+                :artist="externalLyricsTrack?.artist"
                 :position="lyricsElapsedTime"
                 :stream-details="store.curQueueItem?.streamdetails"
                 :text-color="sliderColor"
@@ -572,6 +575,7 @@ import { useFullscreenQueue } from "@/layouts/default/PlayerOSD/useFullscreenQue
 import { useNowPlayingSource } from "@/composables/nowPlayingSource";
 import { resolveActiveElapsedTime } from "@/helpers/activeElapsedTime";
 import { resolveCurrentChapter } from "@/helpers/chapters";
+import { resolveExternalLyricsTrack } from "@/helpers/external_lyrics";
 import api from "@/plugins/api";
 import {
   MediaItemChapter,
@@ -742,15 +746,30 @@ const hasLyrics = computed(() => {
 // True while we're fetching lyrics for the current track.
 const lyricsLoading = ref(false);
 
+// The track an external source (Spotify Connect, ...) is playing on the player.
+// It has no queue item, so its lyrics are asked of the player instead; a queue
+// item always comes first, and the two never coexist.
+const externalLyricsTrack = computed(() =>
+  store.curQueueItem
+    ? undefined
+    : resolveExternalLyricsTrack(store.activePlayer, store.activePlayerQueue),
+);
+// True once the lookup for that track failed: a server from before the command
+// can never answer it, so the button goes rather than promise lyrics.
+const externalLyricsFailed = ref(false);
+
 // Drives the lyrics header button: whether lyrics can be shown, are loading,
 // or are unavailable (and why).
 const lyricsState = computed<
   "available" | "loading" | "unavailable-song" | "none"
 >(() => {
-  if (!store.curQueueItem) return "none";
-  // Lyrics only make sense for tracks; hide the button entirely otherwise.
-  if (store.curQueueItem.media_item?.media_type !== MediaType.TRACK)
+  if (store.curQueueItem) {
+    // Lyrics only make sense for tracks; hide the button entirely otherwise.
+    if (store.curQueueItem.media_item?.media_type !== MediaType.TRACK)
+      return "none";
+  } else if (!externalLyricsTrack.value || externalLyricsFailed.value) {
     return "none";
+  }
   if (lyricsLoading.value) return "loading";
   if (hasLyrics.value) return "available";
   return "unavailable-song";
@@ -869,23 +888,51 @@ const showLyricsOffset = computed(() => {
 // open (see openQueueMenu) and fed to the lyrics viewer.
 const { offset: lyricsOffset } = useLyricsOffset();
 
-// Fetch lyrics for the current track (only when fullscreen player is open)
+// Numbers the lookups, so one a newer lookup has overtaken can tell.
 let lyricsLoadGeneration = 0;
+
+// Lyrics for the track an external source is playing: the server works out
+// which track that is from what the player reports.
+const fetchExternalLyrics = async (playerId: string, generation: number) => {
+  try {
+    const [lyrics, lrcLyrics] = await api.getPlayerLyrics(playerId);
+    // a newer track change started while awaiting; this result is stale
+    if (generation !== lyricsLoadGeneration) return;
+    currentLyrics.value = { plain: lyrics, synced: lrcLyrics };
+  } catch {
+    if (generation !== lyricsLoadGeneration) return;
+    // expected from a server that does not know the command yet, so it is not
+    // reported: the track simply has no lyrics button
+    externalLyricsFailed.value = true;
+  } finally {
+    if (generation === lyricsLoadGeneration) lyricsLoading.value = false;
+  }
+};
+
+// Fetch lyrics for the current track (only when fullscreen player is open)
 const fetchLyrics = async () => {
   const generation = ++lyricsLoadGeneration;
   // Clear lyrics immediately
   currentLyrics.value = { plain: null, synced: null };
+  externalLyricsFailed.value = false;
 
   const mediaItem = store.curQueueItem?.media_item;
   const isTrack = mediaItem?.media_type === MediaType.TRACK;
+  const externalTrack = externalLyricsTrack.value;
 
   // Show the loading state right away for tracks so the header button doesn't
   // flash "unavailable" before we've looked the lyrics up.
-  lyricsLoading.value = isTrack === true && store.showFullscreenPlayer;
+  lyricsLoading.value =
+    (isTrack === true || !!externalTrack) && store.showFullscreenPlayer;
 
   // Only fetch lyrics when fullscreen player is open and the item is a track.
-  if (!store.showFullscreenPlayer || !isTrack) {
+  if (!store.showFullscreenPlayer || (!isTrack && !externalTrack)) {
     lyricsLoading.value = false;
+    return;
+  }
+
+  if (externalTrack) {
+    await fetchExternalLyrics(externalTrack.playerId, generation);
     return;
   }
 
@@ -924,10 +971,17 @@ const fetchLyrics = async () => {
   }
 };
 
-// Watch for track changes and handle lyrics
-watch(() => store.curQueueItem?.media_item?.item_id, fetchLyrics, {
-  immediate: true,
-});
+// Watch for track changes and handle lyrics. One watcher for both kinds of
+// track, so a handover between a queue and an external source looks them up
+// once rather than once per side.
+watch(
+  [
+    () => store.curQueueItem?.media_item?.item_id,
+    () => externalLyricsTrack.value?.key,
+  ],
+  fetchLyrics,
+  { immediate: true },
+);
 
 // Also fetch lyrics when fullscreen player is opened
 watch(

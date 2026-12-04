@@ -1375,6 +1375,9 @@ export interface PlayerMedia {
   elapsed_time: number | null;
   elapsed_time_last_updated: number | null;
   queue_item_id: string | null; // only set for requests from the queue controller
+  // custom_data: extra facts about the media. An external source names the track it
+  // plays under `track_uri` (e.g. spotify:track:<id>), as `uri` is the source's own.
+  custom_data?: Record<string, unknown> | null;
 }
 
 export interface PlayerSource {
