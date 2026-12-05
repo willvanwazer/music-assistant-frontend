@@ -30,6 +30,7 @@ import {
   type MediaItem,
   type MediaItemType,
   type Player,
+  type PlayerMedia,
   type PlayerOptionValueType,
   type PlayerQueue,
   type Playlist,
@@ -1419,6 +1420,18 @@ export class MusicAssistantApi {
     // A server from before this command rejects it, so that is left to the caller.
     return this.sendCommand(
       "metadata/get_player_lyrics",
+      { player_id },
+      { suppressGlobalError: true },
+    );
+  }
+
+  public getSpotifySessionQueue(player_id: string): Promise<PlayerMedia[]> {
+    // Get what Spotify plays next on the session a player is playing from it, in
+    // order (Spotify hands out at most 20). Empty when the player is not playing
+    // from Spotify, or the session is of an account the server is not signed in to.
+    // A server without the Spotify provider rejects it, so that is left to the caller.
+    return this.sendCommand(
+      "spotify_session/queue",
       { player_id },
       { suppressGlobalError: true },
     );

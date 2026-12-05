@@ -2338,6 +2338,7 @@
     "configure_player": "Configure player",
     "plugins": "Plugins",
     "queue_ended": "Playback finished",
+    "queue_empty_spotify": "Playing from Spotify. No upcoming tracks to show.",
     "play_from_beginning": "Play from beginning",
     "audiobooks_in_collection": "Audiobooks in this collection",
     "collection_no_audiobooks": "This collection does not hold any audiobooks.",

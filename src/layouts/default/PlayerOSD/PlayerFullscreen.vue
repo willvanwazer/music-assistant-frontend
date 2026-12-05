@@ -235,9 +235,10 @@
         </div>
 
         <!-- right column: queue items or lyrics, on a frosted glass panel;
-             the lyrics of an external source come without a queue -->
+             the lyrics of an external source come without a queue, as does
+             what a Spotify session has lined up -->
         <div
-          v-if="showRightColumn && (store.activePlayerQueue || showLyrics)"
+          v-if="showRightColumn"
           class="main-queue-items main-queue-items--panel"
         >
           <div class="np-panel">
@@ -254,6 +255,66 @@
                 :lrc-lyrics="currentLyrics.synced"
                 :offset="lyricsOffset"
               />
+            </div>
+            <!-- A Spotify session's own list: now playing → up next. Read-only,
+                 as the list is Spotify's to change, so its rows stay out of
+                 the queue list's virtualization, reordering and menus. -->
+            <div
+              v-else-if="externalQueuePlayerId"
+              class="queue-items-scroll-box"
+              :style="`--queue-title-size: ${queueTitleFontSize}; --queue-subtitle-size: ${queueSubtitleFontSize};`"
+            >
+              <template v-if="store.activePlayer?.current_media?.title">
+                <div class="queue-divider">
+                  <span class="queue-divider__label">{{
+                    $t("now_playing")
+                  }}</span>
+                </div>
+                <ExternalQueueItem
+                  :media="store.activePlayer.current_media"
+                  playing
+                  :is-playing="playerActive"
+                />
+              </template>
+              <!-- nothing lined up, or nothing the server could find out -->
+              <div
+                v-if="externalQueueItems && !externalQueueItems.length"
+                class="queue-empty queue-empty--inline"
+              >
+                {{ $t("queue_empty_spotify") }}
+              </div>
+              <template v-else>
+                <div class="queue-divider">
+                  <span class="queue-divider__label">{{ $t("up_next") }}</span>
+                  <span v-if="externalQueueItems" class="queue-divider__count">
+                    {{ externalQueueItems.length }}
+                  </span>
+                </div>
+                <template v-if="externalQueueItems">
+                  <ExternalQueueItem
+                    v-for="(media, index) in externalQueueItems"
+                    :key="index"
+                    :media="media"
+                  />
+                </template>
+                <!-- placeholder rows until the first answer is in -->
+                <template v-else>
+                  <div
+                    v-for="row in EXTERNAL_QUEUE_SKELETON_ROWS"
+                    :key="row"
+                    class="queue-skeleton"
+                    aria-hidden="true"
+                  >
+                    <div class="queue-skeleton__thumb"></div>
+                    <div class="queue-skeleton__lines">
+                      <div class="queue-skeleton__line"></div>
+                      <div
+                        class="queue-skeleton__line queue-skeleton__line--sub"
+                      ></div>
+                    </div>
+                  </div>
+                </template>
+              </template>
             </div>
             <!-- Unified queue list: played → now playing → up next (virtualized) -->
             <div
@@ -558,6 +619,7 @@ import {
   getMediaImageUrl,
   getPlayerName,
 } from "@/helpers/utils";
+import ExternalQueueItem from "@/layouts/default/PlayerOSD/ExternalQueueItem.vue";
 import LyricsOffsetMenuControl from "@/layouts/default/PlayerOSD/LyricsOffsetMenuControl.vue";
 import PlaybackSpeedDialog from "@/layouts/default/PlayerOSD/PlaybackSpeedDialog.vue";
 import FavoriteMenuBtn from "@/layouts/default/PlayerOSD/PlayerControlBtn/FavoriteMenuBtn.vue";
@@ -571,6 +633,7 @@ import PlayerFullscreenHeaderControls from "@/layouts/default/PlayerOSD/PlayerFu
 import PlayerVolume from "@/layouts/default/PlayerOSD/PlayerVolume.vue";
 import QueueListItem from "@/layouts/default/PlayerOSD/QueueListItem.vue";
 import QueueModeBanner from "@/layouts/default/PlayerOSD/QueueModeBanner.vue";
+import { useExternalQueue } from "@/layouts/default/PlayerOSD/useExternalQueue";
 import { useFullscreenQueue } from "@/layouts/default/PlayerOSD/useFullscreenQueue";
 import { useNowPlayingSource } from "@/composables/nowPlayingSource";
 import { resolveActiveElapsedTime } from "@/helpers/activeElapsedTime";
@@ -822,10 +885,26 @@ watch(
   },
 );
 
-// Whether the right-hand column (queue list or lyrics) is visible. Used to
-// collapse the media details column on small/narrow screens.
+// What a Spotify session has lined up takes the queue list's place in the
+// panel: such a session plays without a queue, and its list is read-only.
+const { externalQueuePlayerId, externalQueueItems } = useExternalQueue(
+  () => externalLyricsTrack.value?.key,
+);
+// Placeholder rows shown while that list is first asked for.
+const EXTERNAL_QUEUE_SKELETON_ROWS = 3;
+
+// Whether the right-hand column (queue list, lyrics or a Spotify session's
+// list) is visible. Used to collapse the media details column on small/narrow
+// screens, so being asked for is not enough: with no queue, lyrics or session
+// list to put in it (the source that had one went away) the details stay.
 const showRightColumn = computed(
-  () => store.showQueueItems || showLyrics.value,
+  () =>
+    (store.showQueueItems || showLyrics.value) &&
+    Boolean(
+      store.activePlayerQueue ||
+      showLyrics.value ||
+      externalQueuePlayerId.value,
+    ),
 );
 
 // The unified queue list (virtualized rows, paging, now-playing focus and
@@ -1907,6 +1986,12 @@ onBeforeUnmount(() => {
   text-align: center;
   font-size: 13.5px;
   color: var(--np-text-2);
+}
+
+/* Under the now-playing row of an external source, rather than filling the
+   panel. */
+.queue-empty--inline {
+  height: auto;
 }
 
 .queue-ended {

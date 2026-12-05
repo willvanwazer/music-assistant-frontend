@@ -1,7 +1,11 @@
 import { EMPTY_COLOR_PALETTE } from "@/helpers/utils";
 import PlayerFullscreen from "@/layouts/default/PlayerOSD/PlayerFullscreen.vue";
 import type { MusicAssistantApi } from "@/plugins/api";
-import { MediaType, PlaybackState } from "@/plugins/api/interfaces";
+import {
+  MediaType,
+  PlaybackState,
+  type PlayerMedia,
+} from "@/plugins/api/interfaces";
 import { flushPromises, shallowMount, type VueWrapper } from "@vue/test-utils";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { nextTick } from "vue";
@@ -19,6 +23,8 @@ vi.mock("@/plugins/api", async () => {
     subscribe: vi.fn(() => vi.fn()),
     getTrackLyrics: vi.fn<MusicAssistantApi["getTrackLyrics"]>(),
     getPlayerLyrics: vi.fn<MusicAssistantApi["getPlayerLyrics"]>(),
+    getSpotifySessionQueue:
+      vi.fn<MusicAssistantApi["getSpotifySessionQueue"]>(),
     playerCommandSeek: vi.fn<MusicAssistantApi["playerCommandSeek"]>(),
     playMedia: vi.fn<MusicAssistantApi["playMedia"]>(),
   });
@@ -564,6 +570,331 @@ describe("PlayerFullscreen external source lyrics", () => {
     expect(api.getTrackLyrics).toHaveBeenCalledTimes(1);
     expect(api.getPlayerLyrics).not.toHaveBeenCalled();
     expect(lyricsState(fullscreen)).toBe("available");
+  });
+});
+
+describe("PlayerFullscreen external source queue", () => {
+  const SPOTIFY = "spotify";
+
+  beforeEach(async () => {
+    const api = (await import("@/plugins/api")).default;
+    vi.mocked(api.getSpotifySessionQueue).mockReset();
+    vi.mocked(api.getPlayerLyrics).mockReset();
+    vi.mocked(api.getPlayerLyrics).mockResolvedValue([null, "[00:10.00]Line"]);
+  });
+
+  /** Put a session of the given source on the active player, on the given track. */
+  async function seedSession(
+    trackUri: string,
+    sourceId = SPOTIFY,
+  ): Promise<void> {
+    const { store } = await import("@/plugins/store");
+    (store as unknown as TestStore).activePlayer = {
+      player_id: "p1",
+      name: "Kitchen",
+      group_members: [],
+      active_source: sourceId,
+      source_list: [{ id: sourceId, name: "Source" }],
+      playback_state: PlaybackState.PLAYING,
+      current_media: {
+        media_type: MediaType.TRACK,
+        title: "Song",
+        artist: "Artist",
+        elapsed_time: 10,
+        elapsed_time_last_updated: NOW,
+        custom_data: { track_uri: trackUri },
+      },
+    };
+  }
+
+  /** An item the session has lined up. */
+  function queued(title: string): PlayerMedia {
+    return {
+      uri: `spotify:track:${title}`,
+      media_type: MediaType.TRACK,
+      title,
+      artist: "Artist",
+      album: "Album",
+      image_url: null,
+      palette: null,
+      duration: 200,
+      source_id: null,
+      elapsed_time: null,
+      elapsed_time_last_updated: null,
+      queue_item_id: null,
+    };
+  }
+
+  async function mountOpenPlayer(showQueueItems = true): Promise<VueWrapper> {
+    const { store } = await import("@/plugins/store");
+    const testStore = store as unknown as TestStore;
+    testStore.showFullscreenPlayer = true;
+    testStore.showQueueItems = showQueueItems;
+    wrapper = shallowMount(PlayerFullscreen, {
+      props: { colorPalette: EMPTY_COLOR_PALETTE },
+      global: {
+        mocks: { $vuetify: { display: { height: 900, mdAndUp: true } } },
+        stubs: {
+          "v-dialog": { template: "<div><slot /></div>" },
+          "v-card": { template: "<div><slot /></div>" },
+        },
+      },
+    });
+    await flushPromises();
+    return wrapper;
+  }
+
+  /** The titles of the rows the panel shows, the now-playing one first. */
+  function rowTitles(fullscreen: VueWrapper): (string | null)[] {
+    return fullscreen
+      .findAllComponents({ name: "ExternalQueueItem" })
+      .map((row) => (row.props("media") as PlayerMedia).title);
+  }
+
+  /** A lookup that answers when the test says so. */
+  function deferredQueue() {
+    let resolve!: (items: PlayerMedia[]) => void;
+    const promise = new Promise<PlayerMedia[]>((done) => {
+      resolve = done;
+    });
+    return { promise, resolve };
+  }
+
+  it("lists the playing track and what the session has lined up", async () => {
+    const api = (await import("@/plugins/api")).default;
+    vi.mocked(api.getSpotifySessionQueue).mockResolvedValue([
+      queued("Second"),
+      queued("Third"),
+    ]);
+    await seedSession("spotify:track:1");
+
+    const fullscreen = await mountOpenPlayer();
+
+    expect(api.getSpotifySessionQueue).toHaveBeenCalledExactlyOnceWith("p1");
+    expect(rowTitles(fullscreen)).toEqual(["Song", "Second", "Third"]);
+    const rows = fullscreen.findAllComponents({ name: "ExternalQueueItem" });
+    expect(rows.map((row) => row.props("playing"))).toEqual([
+      true,
+      false,
+      false,
+    ]);
+    expect(
+      fullscreen.findAll(".queue-divider__label").map((label) => label.text()),
+    ).toEqual(["now_playing", "up_next"]);
+    expect(fullscreen.get(".queue-divider__count").text()).toBe("2");
+    // the list is not Music Assistant's to reorder or jump around in
+    expect(fullscreen.findComponent({ name: "QueueListItem" }).exists()).toBe(
+      false,
+    );
+  });
+
+  it("asks only once the queue panel is opened, and again each time it is", async () => {
+    const api = (await import("@/plugins/api")).default;
+    const { store } = await import("@/plugins/store");
+    const testStore = store as unknown as TestStore;
+    vi.mocked(api.getSpotifySessionQueue).mockResolvedValue([queued("Second")]);
+    await seedSession("spotify:track:1");
+
+    const fullscreen = await mountOpenPlayer(false);
+    expect(api.getSpotifySessionQueue).not.toHaveBeenCalled();
+    expect(rowTitles(fullscreen)).toEqual([]);
+
+    testStore.showQueueItems = true;
+    await flushPromises();
+    expect(api.getSpotifySessionQueue).toHaveBeenCalledTimes(1);
+    expect(rowTitles(fullscreen)).toEqual(["Song", "Second"]);
+
+    // closing the player leaves the panel set to show for the next time
+    testStore.showFullscreenPlayer = false;
+    await flushPromises();
+    expect(api.getSpotifySessionQueue).toHaveBeenCalledTimes(1);
+
+    testStore.showFullscreenPlayer = true;
+    await flushPromises();
+    expect(api.getSpotifySessionQueue).toHaveBeenCalledTimes(2);
+  });
+
+  it("asks again as the session moves on to another track", async () => {
+    const api = (await import("@/plugins/api")).default;
+    const { store } = await import("@/plugins/store");
+    vi.mocked(api.getSpotifySessionQueue)
+      .mockResolvedValueOnce([queued("Second"), queued("Third")])
+      .mockResolvedValueOnce([queued("Third")]);
+    await seedSession("spotify:track:1");
+    const fullscreen = await mountOpenPlayer();
+
+    // a position update replaces the media the player reports
+    await seedSession("spotify:track:1");
+    (store as unknown as TestStore).activePlayer!.current_media!.elapsed_time =
+      20;
+    await flushPromises();
+    expect(api.getSpotifySessionQueue).toHaveBeenCalledTimes(1);
+
+    await seedSession("spotify:track:2");
+    await flushPromises();
+    expect(api.getSpotifySessionQueue).toHaveBeenCalledTimes(2);
+    expect(rowTitles(fullscreen)).toEqual(["Song", "Third"]);
+  });
+
+  it("does not ask while the panel is closed, whatever the session plays", async () => {
+    const api = (await import("@/plugins/api")).default;
+    await seedSession("spotify:track:1");
+    await mountOpenPlayer(false);
+
+    await seedSession("spotify:track:2");
+    await flushPromises();
+
+    expect(api.getSpotifySessionQueue).not.toHaveBeenCalled();
+  });
+
+  it("ignores a late answer for the previous track", async () => {
+    const api = (await import("@/plugins/api")).default;
+    const first = deferredQueue();
+    const second = deferredQueue();
+    vi.mocked(api.getSpotifySessionQueue)
+      .mockReturnValueOnce(first.promise)
+      .mockReturnValueOnce(second.promise);
+    await seedSession("spotify:track:1");
+    const fullscreen = await mountOpenPlayer();
+
+    await seedSession("spotify:track:2");
+    await flushPromises();
+    second.resolve([queued("Third")]);
+    await flushPromises();
+    expect(rowTitles(fullscreen)).toEqual(["Song", "Third"]);
+
+    // what was lined up behind the first track is no longer what is
+    first.resolve([queued("Second"), queued("Third")]);
+    await flushPromises();
+    expect(rowTitles(fullscreen)).toEqual(["Song", "Third"]);
+  });
+
+  it("drops one player's list when another player's session takes over", async () => {
+    const api = (await import("@/plugins/api")).default;
+    const { store } = await import("@/plugins/store");
+    const pending = deferredQueue();
+    vi.mocked(api.getSpotifySessionQueue)
+      .mockResolvedValueOnce([queued("Second")])
+      .mockReturnValueOnce(pending.promise);
+    await seedSession("spotify:track:1");
+    const fullscreen = await mountOpenPlayer();
+    expect(rowTitles(fullscreen)).toEqual(["Song", "Second"]);
+
+    (store as unknown as TestStore).activePlayer!.player_id = "p2";
+    await flushPromises();
+
+    expect(api.getSpotifySessionQueue).toHaveBeenLastCalledWith("p2");
+    expect(rowTitles(fullscreen)).toEqual(["Song"]);
+    expect(fullscreen.find(".queue-skeleton").exists()).toBe(true);
+  });
+
+  it("shows placeholder rows until the first answer is in", async () => {
+    const api = (await import("@/plugins/api")).default;
+    const pending = deferredQueue();
+    vi.mocked(api.getSpotifySessionQueue).mockReturnValue(pending.promise);
+    await seedSession("spotify:track:1");
+
+    const fullscreen = await mountOpenPlayer();
+
+    expect(fullscreen.findAll(".queue-skeleton").length).toBeGreaterThan(0);
+    expect(fullscreen.find(".queue-empty").exists()).toBe(false);
+    // how many are lined up is not known yet
+    expect(fullscreen.find(".queue-divider__count").exists()).toBe(false);
+    // the playing track is known from the player, without waiting
+    expect(rowTitles(fullscreen)).toEqual(["Song"]);
+
+    pending.resolve([queued("Second")]);
+    await flushPromises();
+    expect(fullscreen.find(".queue-skeleton").exists()).toBe(false);
+    expect(rowTitles(fullscreen)).toEqual(["Song", "Second"]);
+  });
+
+  it.each([
+    {
+      answer: "nothing lined up",
+      mock: () => Promise.resolve([]),
+    },
+    {
+      // a server without the Spotify provider rejects the command
+      answer: "no answer",
+      mock: () => Promise.reject(new Error("unknown")),
+    },
+  ])("says there is nothing to show on $answer", async ({ mock }) => {
+    const api = (await import("@/plugins/api")).default;
+    vi.mocked(api.getSpotifySessionQueue).mockImplementation(mock);
+    await seedSession("spotify:track:1");
+
+    const fullscreen = await mountOpenPlayer();
+
+    expect(fullscreen.get(".queue-empty").text()).toBe("queue_empty_spotify");
+    expect(fullscreen.find(".queue-skeleton").exists()).toBe(false);
+    expect(rowTitles(fullscreen)).toEqual(["Song"]);
+    expect(
+      fullscreen.findAll(".queue-divider__label").map((label) => label.text()),
+    ).toEqual(["now_playing"]);
+  });
+
+  it.each(["line-in", "airplay", "spotify_connect--abc://audio_source/main"])(
+    "leaves the external source %s without a queue panel",
+    async (sourceId) => {
+      const api = (await import("@/plugins/api")).default;
+      await seedSession("spotify:track:1", sourceId);
+
+      const fullscreen = await mountOpenPlayer();
+
+      expect(api.getSpotifySessionQueue).not.toHaveBeenCalled();
+      expect(fullscreen.find(".np-panel").exists()).toBe(false);
+    },
+  );
+
+  it("leaves a queue's own list as it is", async () => {
+    const api = (await import("@/plugins/api")).default;
+    await seedPlayingQueue();
+
+    const fullscreen = await mountOpenPlayer();
+
+    expect(api.getSpotifySessionQueue).not.toHaveBeenCalled();
+    expect(
+      fullscreen.findComponent({ name: "ExternalQueueItem" }).exists(),
+    ).toBe(false);
+    expect(
+      fullscreen.findAllComponents({ name: "QueueListItem" }),
+    ).toHaveLength(1);
+    expect(fullscreen.find(".queue-virt").exists()).toBe(true);
+  });
+
+  it("swaps the list for the lyrics and back, one closing the other", async () => {
+    const api = (await import("@/plugins/api")).default;
+    const { store } = await import("@/plugins/store");
+    const testStore = store as unknown as TestStore;
+    vi.mocked(api.getSpotifySessionQueue).mockResolvedValue([queued("Second")]);
+    await seedSession("spotify:track:1");
+    const fullscreen = await mountOpenPlayer();
+    const vm = fullscreen.vm as unknown as { showLyrics: boolean };
+
+    vm.showLyrics = true;
+    await flushPromises();
+    expect(testStore.showQueueItems).toBe(false);
+    expect(fullscreen.findComponent({ name: "LyricsViewer" }).exists()).toBe(
+      true,
+    );
+    expect(rowTitles(fullscreen)).toEqual([]);
+
+    testStore.showQueueItems = true;
+    await flushPromises();
+    expect(vm.showLyrics).toBe(false);
+    expect(fullscreen.findComponent({ name: "LyricsViewer" }).exists()).toBe(
+      false,
+    );
+    expect(rowTitles(fullscreen)).toEqual(["Song", "Second"]);
+
+    // closing the lyrics goes back to the list they were opened over
+    vm.showLyrics = true;
+    await flushPromises();
+    vm.showLyrics = false;
+    await flushPromises();
+    expect(testStore.showQueueItems).toBe(true);
+    expect(rowTitles(fullscreen)).toEqual(["Song", "Second"]);
   });
 });
 
